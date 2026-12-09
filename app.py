@@ -1210,6 +1210,7 @@ def load_dashboard_snapshot():
 def main():
     snapshot, snapshot_error = load_dashboard_snapshot()
     if snapshot:
+        snapshot_updated_at = snapshot.get("updated_at", "")
         json_data = snapshot.get("json_data", "[]")
         ticker_map = snapshot.get("ticker_map", {})
         etf_name_map = snapshot.get("etf_name_map", {})
@@ -1224,6 +1225,7 @@ def main():
         gemini_by_etf = snapshot.get("gemini_by_etf", {})
     else:
         # 沒有快照時仍先顯示介面，不因 Sheets 暫時失敗而卡住。
+        snapshot_updated_at = ""
         json_data = "[]"
         ticker_map, etf_name_map, price_history = {}, {}, {}
         twse_live_market = {}
@@ -1247,12 +1249,14 @@ def main():
     shares_flow_json = json.dumps(shares_flow_data, ensure_ascii=False)
     gemini_insight_json = json.dumps(gemini_insight, ensure_ascii=False)
     gemini_by_etf_json = json.dumps(gemini_by_etf, ensure_ascii=False)
+    snapshot_updated_json = json.dumps(snapshot_updated_at, ensure_ascii=False)
 
     html_template = """
     <!DOCTYPE html>
     <html>
     <head>
       <meta charset="UTF-8">
+      <meta name="viewport" content="width=device-width, initial-scale=1">
       <title>ETF 籌碼大數據監控面板</title>
       <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
       <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet">
@@ -1540,37 +1544,49 @@ def main():
           gap: 6px;
         }
         .selected-stock-tag i { cursor: pointer; color: #ef4444; }
+        .home-table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+        .home-table th, .home-table td {
+          vertical-align: middle;
+          text-align: center !important;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
         .home-table th {
           background-color: #fff !important;
           color: #555 !important;
-          font-weight: 500;
+          font-weight: 600;
           border-bottom: 1px solid #dee2e6;
-          padding: 10px;
-          text-align: center !important;
+          padding: 10px 6px;
         }
         .home-table td {
-          padding: 10px;
+          padding: 10px 6px;
           border-bottom: 1px solid #dee2e6;
           background-color: #fff !important;
         }
-        .home-table { width: 100%; table-layout: fixed; }
-        .home-table th, .home-table td { white-space: nowrap; vertical-align: middle; overflow: hidden; text-overflow: ellipsis; }
+        .home-table th:nth-child(2), .home-table td:nth-child(2) { text-align: left !important; }
         .home-table th:nth-child(1), .home-table td:nth-child(1) { width: 8%; }
-        .home-table th:nth-child(2), .home-table td:nth-child(2) { width: 15%; }
-        .home-table th:nth-child(3), .home-table td:nth-child(3) { width: 9%; }
+        .home-table th:nth-child(2), .home-table td:nth-child(2) { width: 13%; }
+        .home-table th:nth-child(3), .home-table td:nth-child(3) { width: 8%; }
         .home-table th:nth-child(4), .home-table td:nth-child(4) { width: 8%; }
         .home-table th:nth-child(5), .home-table td:nth-child(5) { width: 9%; }
         .home-table th:nth-child(6), .home-table td:nth-child(6) { width: 10%; }
         .home-table th:nth-child(7), .home-table td:nth-child(7) { width: 9%; }
         .home-table th:nth-child(8), .home-table td:nth-child(8) { width: 8%; }
         .home-table th:nth-child(9), .home-table td:nth-child(9) { width: 10%; }
-        .home-table th:nth-child(10), .home-table td:nth-child(10), .home-table th:nth-child(11), .home-table td:nth-child(11) { width: 6.5%; }
-        @media (max-width: 1400px) { .home-table { min-width: 1180px; } }
+        .home-table th:nth-child(10), .home-table td:nth-child(10), .home-table th:nth-child(11), .home-table td:nth-child(11) { width: 8.5%; }
         @media (max-width: 768px) {
           .container-fluid { padding-left: 8px !important; padding-right: 8px !important; }
           .navbar-brand { font-size: .95rem; }
-          .home-table { min-width: 1180px; }
-          .home-table th, .home-table td { padding: 8px 6px; font-size: .82rem; }
+          .home-table-responsive { overflow: visible !important; }
+          .home-table, .home-table tbody, .home-table tr, .home-table td { display: block; width: 100% !important; }
+          .home-table thead { display: none; }
+          .home-table tr { margin-bottom: 12px; border: 1px solid #dbe3ec; border-radius: 10px; background: #fff; box-shadow: 0 2px 6px rgba(0,0,0,.05); overflow: hidden; }
+          .home-table td { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 42px; padding: 9px 12px; text-align: right !important; white-space: normal; overflow: visible; text-overflow: clip; border-bottom: 1px solid #edf2f7; font-size: .88rem; }
+          .home-table td:last-child { border-bottom: none; }
+          .home-table td::before { content: attr(data-label); flex: 0 0 42%; color: #64748b; font-weight: 600; text-align: left; }
+          .home-table td:nth-child(2) { text-align: right !important; }
+          .home-table td > * { max-width: 58%; text-align: right; }
           .table-responsive { -webkit-overflow-scrolling: touch; }
         }
         #content-home .card { overflow: hidden; }
@@ -1689,6 +1705,7 @@ def main():
                   <button class="category-tab tab-overseas" data-category="海外型" onclick="setHomeCategory('海外型', this)">海外型</button>
                   <button class="category-tab tab-market" data-category="市值型" onclick="setHomeCategory('市值型', this)">市值型</button>
                 </div>
+                <span id="appUpdatedAt" class="small text-muted ms-auto">資料快照更新：-</span>
               </div>
             </div>
             <div class="row g-3 mb-3" id="categorySummary"></div>
@@ -1713,7 +1730,7 @@ def main():
               </div>
             </div>
             <div class="card p-0">
-              <div class="table-responsive">
+              <div class="table-responsive home-table-responsive">
                 <table class="table home-table align-middle">
                   <thead>
                     <tr>
@@ -1722,12 +1739,12 @@ def main():
                       <th>分類</th>
                       <th>現價</th>
                       <th>漲跌幅</th>
-                      <th>即時淨值</th>
-                      <th>折溢價(%)</th>
+                      <th title="優先使用證交所 MIS 即時預估淨值，無資料時才使用成分股估算值">即時淨值</th>
+                      <th title="折溢價率 = (市價 - 淨值) ÷ 淨值 × 100%">折溢價(%)</th>
                       <th>狀態</th>
                       <th>資產規模(億)</th>
-                      <th>加權本益比</th>
-                      <th>加權股淨比</th>
+                      <th title="成分股本益比依持股權重加權計算">加權本益比</th>
+                      <th title="成分股股淨比依持股權重加權計算">加權股淨比</th>
                     </tr>
                   </thead>
                   <tbody id="homeTableBody"></tbody>
@@ -3073,6 +3090,7 @@ def main():
         const dividendCalendarRaw = __DIVIDEND_PLACEHOLDER__;
         const institutionalRaw = __INSTITUTIONAL_PLACEHOLDER__;
         const sharesFlowRaw = __SHARES_FLOW_PLACEHOLDER__;
+        const appUpdatedAt = __APP_UPDATED_AT_PLACEHOLDER__;
 
         const discountMap = {};
         if (discountPremiumRaw && Array.isArray(discountPremiumRaw.data)) {
@@ -3619,19 +3637,25 @@ def main():
                     statusBadge = `<span class="badge ${bClass}">${disc.status}</span>`;
                 }
                 let aumText = (flow && flow.aum_billion > 0) ? `${Number(flow.aum_billion).toLocaleString()}` : "-";
+                const navTitle = disc && disc.nav > 0
+                    ? `證交所 MIS 即時預估淨值${disc.time ? `，時間：${disc.time}` : ''}`
+                    : '目前沒有 MIS 淨值，顯示成分股估算值';
+                const ratioTitle = disc
+                    ? `折溢價率 = (市價 - 淨值) ÷ 淨值 × 100%${disc.time ? `，資料時間：${disc.time}` : ''}`
+                    : '目前沒有折溢價資料';
 
                 homeHtml += `<tr data-category="${category}" data-change="${quote.changePct === null ? 0 : quote.changePct}" data-price="${quote.price || 0}">
-                    <td class="font-monospace fw-bold">${etf}</td>
-                    <td class="fw-bold text-secondary">${mappedName}</td>
-                    <td>${categoryBadgeHtml(category)}</td>
-                    <td class="font-monospace fw-bold">${price}</td>
-                    <td class="font-monospace ${styleColor}">${displayChange}</td>
-                    <td class="font-monospace fw-bold text-primary">${realNavText}</td>
-                    <td class="text-end">${ratioHtml}</td>
-                    <td class="text-center">${statusBadge}</td>
-                    <td class="font-monospace text-end">${aumText}</td>
-                    <td class="font-monospace fw-bold text-info">${weightedPer}</td>
-                    <td class="font-monospace fw-bold text-teal" style="color: #319795 !important;">${weightedPbr}</td>
+                    <td data-label="ETF代號" class="font-monospace fw-bold">${etf}</td>
+                    <td data-label="ETF名稱" class="fw-bold text-secondary" title="${mappedName}">${mappedName}</td>
+                    <td data-label="分類">${categoryBadgeHtml(category)}</td>
+                    <td data-label="現價" class="font-monospace fw-bold">${price}</td>
+                    <td data-label="漲跌幅" class="font-monospace ${styleColor}">${displayChange}</td>
+                    <td data-label="即時淨值" class="font-monospace fw-bold text-primary" title="${navTitle}">${realNavText}</td>
+                    <td data-label="折溢價(%)" title="${ratioTitle}">${ratioHtml}</td>
+                    <td data-label="狀態" class="text-center">${statusBadge}</td>
+                    <td data-label="資產規模(億)" class="font-monospace">${aumText}</td>
+                    <td data-label="加權本益比" class="font-monospace fw-bold text-info">${weightedPer}</td>
+                    <td data-label="加權股淨比" class="font-monospace fw-bold text-teal" style="color: #319795 !important;">${weightedPbr}</td>
                 </tr>`;
             });
 
@@ -3639,6 +3663,18 @@ def main():
             compareContainer.innerHTML = compareHtml;
             if(radarContainer) radarContainer.innerHTML = radarHtml;
             document.getElementById('homeTableBody').innerHTML = homeHtml;
+            const appUpdatedAtEl = document.getElementById('appUpdatedAt');
+            if (appUpdatedAtEl) {
+                if (appUpdatedAt) {
+                    const displayTime = String(appUpdatedAt)
+                        .replace('T', ' ')
+                        .replace(/\\+00:00$/, '');
+                    appUpdatedAtEl.innerText = `資料快照更新：${displayTime}`;
+                    appUpdatedAtEl.title = '此時間為預先產生的網頁資料快照時間';
+                } else {
+                    appUpdatedAtEl.innerText = '資料快照更新：無資料';
+                }
+            }
             const geminiBox = document.getElementById('geminiInsightText');
             if (geminiBox) geminiBox.innerText = geminiInsight || '目前沒有 Gemini 分析結果。';
             const geminiEtfBox = document.getElementById('geminiEtfInsight');
@@ -6132,6 +6168,7 @@ def main():
                                  .replace("__PRICE_HISTORY_PLACEHOLDER__", price_history_json)\
                                  .replace("__GEMINI_PLACEHOLDER__", gemini_insight_json)\
                                  .replace("__GEMINI_BY_ETF_PLACEHOLDER__", gemini_by_etf_json)\
+                                 .replace("__APP_UPDATED_AT_PLACEHOLDER__", snapshot_updated_json)\
                                  .replace("__DISCOUNT_PLACEHOLDER__", discount_json)\
                                  .replace("__DIVIDEND_PLACEHOLDER__", dividend_json)\
                                  .replace("__INSTITUTIONAL_PLACEHOLDER__", institutional_json)\
