@@ -3554,9 +3554,35 @@ def main():
             document.body.appendChild(link); link.click(); link.remove(); URL.revokeObjectURL(url);
         }
 
+        let etfRowsByEtf = {};
+        let etfDatesByEtf = {};
+        let stockRowsByIdentity = {};
+
+        function buildGlobalIndexes() {
+            etfRowsByEtf = {};
+            etfDatesByEtf = {};
+            stockRowsByIdentity = {};
+            globalRawData.forEach(r => {
+                if (!r) return;
+                if (r.etf) {
+                    if (!etfRowsByEtf[r.etf]) etfRowsByEtf[r.etf] = [];
+                    etfRowsByEtf[r.etf].push(r);
+                }
+                const sKey = getRowSecurityKey(r);
+                if (sKey) {
+                    if (!stockRowsByIdentity[sKey]) stockRowsByIdentity[sKey] = [];
+                    stockRowsByIdentity[sKey].push(r);
+                }
+            });
+            Object.keys(etfRowsByEtf).forEach(etf => {
+                const dates = [...new Set(etfRowsByEtf[etf].map(d => d.date))].sort((a, b) => new Date(a) - new Date(b));
+                etfDatesByEtf[etf] = dates;
+            });
+        }
+
         function initDashboard() {
-            let etfSet = new Set();
-            globalRawData.forEach(r => { if(r.etf) etfSet.add(r.etf); });
+            buildGlobalIndexes();
+            let etfSet = new Set(Object.keys(etfRowsByEtf));
             let sortedEtfs = sortEtfCodes(Array.from(etfSet));
 
             let listGroup = document.getElementById('etfListGroup');
@@ -3589,9 +3615,8 @@ def main():
                 if(toNumber(changePct) < 0) styleColor = "text-success fw-bold";
                 let displayChange = changePct !== "-" ? (toNumber(changePct) > 0 ? `+${changePct}%` : `${changePct}%`) : "-";
 
-                let etfData = globalRawData.filter(d => d.etf === etf);
-                let dates = etfData.map(d => d.date);
-                let sortedDates = [...new Set(dates)].sort((a,b) => new Date(a) - new Date(b));
+                let etfData = etfRowsByEtf[etf] || [];
+                let sortedDates = etfDatesByEtf[etf] || [];
                 let latestDate = sortedDates[sortedDates.length - 1];
                 let latestRows = etfData.filter(d => d.date === latestDate);
 
@@ -4157,11 +4182,24 @@ def main():
             }
 
             const divEvent = dividendMap[etfCode];
+            const etfTtmDiv = (dividendCalendarRaw && dividendCalendarRaw.etf_dividends)
+                ? dividendCalendarRaw.etf_dividends[etfCode]
+                : null;
             const divAlertEl = document.getElementById('etfDividendAlert');
             if (divAlertEl) {
+                const parts = [];
+                if (etfTtmDiv && toNumber(etfTtmDiv.ttm_cash_dividend) > 0) {
+                    const yStr = toNumber(etfTtmDiv.dividend_yield) > 0
+                        ? `｜近一年配息殖利率 <b>${toNumber(etfTtmDiv.dividend_yield).toFixed(2)}%</b>`
+                        : '';
+                    parts.push(`<div class="alert alert-info py-2 px-3 small mb-1"><i class="bi bi-cash-coin me-2"></i><b>近一年配息統計：</b>累積現金股利 <b>$${toNumber(etfTtmDiv.ttm_cash_dividend).toFixed(4).replace(/\\.?0+$/, '')}</b> 元（配息 ${etfTtmDiv.dividend_count || 0} 次）${yStr}</div>`);
+                }
                 if (divEvent) {
+                    parts.push(`<div class="alert alert-warning py-2 px-3 small mb-0"><i class="bi bi-calendar-check-fill me-2"></i><b>除息預告：</b>除息日 <b>${divEvent.ex_date}</b>，每股配息 <b>$${divEvent.cash_dividend_str}</b> 元（最後買進日：<b>${divEvent.last_buy_date}</b>，參考價 $${divEvent.ref_price || '-'}）</div>`);
+                }
+                if (parts.length > 0) {
                     divAlertEl.style.display = 'block';
-                    divAlertEl.innerHTML = `<div class="alert alert-warning py-2 px-3 small mb-0"><i class="bi bi-calendar-check-fill me-2"></i><b>除息預告：</b>除息日 <b>${divEvent.ex_date}</b>，每股配息 <b>$${divEvent.cash_dividend_str}</b> 元（最後買進日：<b>${divEvent.last_buy_date}</b>，參考價 $${divEvent.ref_price || '-'}）</div>`;
+                    divAlertEl.innerHTML = parts.join('');
                 } else {
                     divAlertEl.style.display = 'none';
                 }
@@ -4781,11 +4819,14 @@ def main():
             if (!sCode) return;
 
             const searchIdentity = getSecurityIdentityKey(sCode);
-            let stockRows = globalRawData.filter(d =>
-                getRowSecurityKey(d) === searchIdentity
-                || d.stock.toUpperCase() === sCode.toUpperCase()
-                || (d.name && d.name.toUpperCase().includes(sCode.toUpperCase()))
-            );
+            const upperSearch = sCode.toUpperCase();
+            let stockRows = stockRowsByIdentity[searchIdentity] || [];
+            if (stockRows.length === 0) {
+                stockRows = globalRawData.filter(d =>
+                    d.stock.toUpperCase() === upperSearch
+                    || (d.name && d.name.toUpperCase().includes(upperSearch))
+                );
+            }
             const externalSignal = stockRows.length === 0
                 ? [...(institutionalRaw?.data || []), ...(dividendCalendarRaw?.events || [])].find(item =>
                     String(item.code || '').toUpperCase() === sCode.toUpperCase()
@@ -4880,8 +4921,8 @@ def main():
             });
 
             etfSet.forEach(eCode => {
-                let eData = globalRawData.filter(d => d.etf === eCode);
-                let dates = [...new Set(eData.map(d => d.date))].sort((a,b) => new Date(a) - new Date(b));
+                let eData = etfRowsByEtf[eCode] || [];
+                let dates = etfDatesByEtf[eCode] || [];
                 if (dates.length === 0) return;
 
                 let latestDate = dates[dates.length - 1];
@@ -5031,8 +5072,8 @@ def main():
             let results = [];
 
             etfSet.forEach(eCode => {
-                let eData = globalRawData.filter(d => d.etf === eCode);
-                let dates = [...new Set(eData.map(d => d.date))].sort((a,b) => new Date(a) - new Date(b));
+                let eData = etfRowsByEtf[eCode] || [];
+                let dates = etfDatesByEtf[eCode] || [];
                 if (dates.length === 0) return;
 
                 let latestDate = dates[dates.length - 1];
