@@ -74,9 +74,9 @@ ETF_CATEGORY_CODES = {
     "主題型": "0052,0053,0055,00678,00712,00714,00728,00735,00737,00757,00762,00770,00830,00851,00861,00875,00876,00877,00881,00886,00887,00891,00892,00893,00895,00896,00897,00898,00899,00901,00902,00903,00904,00908,00909,00910,00911,00913,00916,00917,00920,00923,00927,00935,00941,00947,00951,00952,00954,00955,00960,00965,009801,009805,009807,009809,009815,009817,009818,009819,009821,009822,009824,009825,009827,009828,009830,009831,009832,009834,009835",
     "海外型": "0061,006205,00636,00639,00645,00646,00652,,00657,00660,00661,00662,00668,00700,00703,00709,00717,00736,00739,00752,00783,00858,00885,00924,00926,00949,00971,009800,009806,009810,009811,009812,009813,009814,009820,009823,009826,009829",
     "市值型": "0050,0051,0057,006201,006203,006204,006206,006207,006208,00690,00692,00733,00850,00888,00894,00905,00912,00921,00922,00928,00938,009802,009803,009804,009808,009816",
-    "債券型": "",
-    "槓桿反向": "",
-    "期貨型": "",
+    "債券型": "00679B,00687B,00694B,00695B,00696B,00697B,00710B,00711B,00718B,00719B,00720B,00721B,00722B,00723B,00724B,00725B,00740B,00741B,00746B,00751B,00754B,00756B,00758B,00759B,00760B,00761B,00764B,00768B,00772B,00773B,00775B,00777B,00778B,00779B,00780B,00781B,00782B,00784B,00785B,00786B,00787B,00788B,00789B,00790B,00791B,00792B,00793B,00794B,00795B,00799B,00831B,00834B,00836B,00840B,00841B,00842B,00844B,00845B,00846B,00847B,00848B,00849B,00853B,00856B,00857B,00859B,00860B,00862B,00863B,00864B,00865B,00867B,00870B,00889B,00890B,00931B,00933B,00937B,00942B,00945B,00948B,00950B,00953B,00957B,00958B,00959B,00966B,00967B,00968B,00969B,00970B,00981B,00990B",
+    "槓桿反向": "00631L,00632R,00633L,00634R,00637L,00638R,00640L,00641R,00647L,00648R,00650L,00651R,00653L,00654R,00655L,00656R,00663L,00664R,00665L,00666R,00669R,00670L,00671R,00673R,00674R,00675L,00676R,00683L,00684R,00685L,00686R,00706L,00707R,00708L,00715L,00852L",
+    "期貨型": "00635U,00642U,00643U,00677U",
 }
 ETF_CATEGORY_ORDER = ["主動型", "高息型", "主題型", "海外型", "市值型", "債券型", "槓桿反向", "期貨型"]
 ETF_CATEGORY_MAP = {
@@ -417,8 +417,9 @@ def fetch_stock_price_history():
 
 @st.cache_data(ttl=28800)
 def fetch_etf_price_history_cached(etf_codes):
-    """補足 ETF 5/20/60/240 日含息報酬所需的還原收盤價 (adjclose)；失敗時保留既有試算表資料。"""
+    """補足 ETF 5/20/60/240 日含息報酬所需的還原收盤價 (adjclose)、最近成交量與近一年除息統計。"""
     codes = list(dict.fromkeys(str(code).strip() for code in (etf_codes or []) if str(code).strip()))
+    cutoff_ts = (datetime.now() - timedelta(days=365)).timestamp()
 
     def fetch_one(code):
         for suffix in (".TW", ".TWO"):
@@ -437,10 +438,13 @@ def fetch_etf_price_history_cached(etf_codes):
                 item = result[0]
                 timestamps = item.get("timestamp") or []
                 indicators = item.get("indicators") or {}
-                closes = (indicators.get("quote") or [{}])[0].get("close") or []
+                quote_block = (indicators.get("quote") or [{}])[0]
+                closes = quote_block.get("close") or []
+                volumes = quote_block.get("volume") or []
                 # 優先使用還原權息收盤價 adjclose 以反映含息總報酬。
                 adjcloses = (indicators.get("adjclose") or [{}])[0].get("adjclose") or []
                 prices = {}
+                latest_vol_lots = 0
                 for idx, timestamp in enumerate(timestamps):
                     adj_val = adjcloses[idx] if idx < len(adjcloses) else None
                     raw_val = closes[idx] if idx < len(closes) else None
@@ -454,20 +458,48 @@ def fetch_etf_price_history_cached(etf_codes):
                         continue
                     if np.isfinite(value) and value > 0:
                         prices[date_key] = value
+                        if idx < len(volumes) and volumes[idx] is not None:
+                            try:
+                                v_shares = float(volumes[idx])
+                                if np.isfinite(v_shares) and v_shares > 0:
+                                    latest_vol_lots = int(round(v_shares / 1000.0))
+                            except (TypeError, ValueError):
+                                pass
+
+                # 由 Yahoo Finance events.dividends 計算近 365 日實際現金股利總和
+                div_events = (item.get("events") or {}).get("dividends") or {}
+                ttm_cash = 0.0
+                div_count = 0
+                for div_item in div_events.values():
+                    try:
+                        div_ts = float(div_item.get("date", 0) or 0)
+                        amt = float(div_item.get("amount", 0) or 0)
+                    except (TypeError, ValueError):
+                        continue
+                    if div_ts >= cutoff_ts and amt > 0:
+                        ttm_cash += amt
+                        div_count += 1
+
                 if prices:
-                    return code, prices
+                    return code, prices, latest_vol_lots, {"ttm_cash_dividend": round(ttm_cash, 6), "dividend_count": div_count}
             except Exception:
                 continue
-        return code, {}
+        return code, {}, 0, None
 
-    result = {}
+    price_result = {}
+    volume_result = {}
+    ttm_div_result = {}
     with ThreadPoolExecutor(max_workers=10) as executor:
         futures = [executor.submit(fetch_one, code) for code in codes]
         for future in as_completed(futures):
-            code, prices = future.result()
+            code, prices, latest_vol_lots, div_info = future.result()
             if prices:
-                result[code] = prices
-    return result
+                price_result[code] = prices
+            if latest_vol_lots > 0:
+                volume_result[code] = latest_vol_lots
+            if div_info and div_info.get("ttm_cash_dividend", 0) > 0:
+                ttm_div_result[code] = div_info
+    return {"prices": price_result, "volumes": volume_result, "dividends": ttm_div_result}
 
 @st.cache_data(ttl=300)
 def fetch_etf_name_mapping():
@@ -745,6 +777,15 @@ def fetch_twse_live_data(etf_list):
 
                 last_price = _quote_number(msg.get("z"))
                 yesterday = _quote_number(msg.get("y"))
+                vol_val = _quote_number(msg.get("v"))
+                # 同時送 tse_ 與 otc_ 時，略過無效空通道，避免覆蓋有效行情或成交量。
+                if last_price is None and yesterday is None and not str(msg.get("n", "")).strip():
+                    continue
+                existing = twse_market_data.get(code)
+                if existing and _quote_number(existing.get("price")) is not None and last_price is None and yesterday is None:
+                    continue
+                if existing and (_quote_number(existing.get("v")) or 0) > (vol_val or 0) and last_price is None:
+                    continue
                 # 無成交時 z 常是 '-'，畫面仍顯示昨收，漲跌則視為 0。
                 display_price = last_price if last_price is not None else yesterday
                 change = None
@@ -925,11 +966,22 @@ def fetch_backend_data_to_json():
     
     all_etfs = sorted(list(df['etf'].dropna().unique()))
     # 「代號」工作表若只有近 30 日，補用 ETF 市場歷史價格，讓 60/240 日含息報酬仍有資料來源。
-    external_etf_history = fetch_etf_price_history_cached(tuple(all_etfs))
+    external_etf_bundle = fetch_etf_price_history_cached(tuple(all_etfs))
+    external_etf_history = external_etf_bundle.get("prices", {}) if isinstance(external_etf_bundle, dict) else {}
+    external_etf_volumes = external_etf_bundle.get("volumes", {}) if isinstance(external_etf_bundle, dict) else {}
     for code, prices in external_etf_history.items():
         if len(prices) > len(price_history.get(code, {})):
             price_history[code] = prices
     twse_live_market = fetch_twse_live_data(all_etfs)
+    # 補齊單檔成交量：若 MIS 成交量為 0 或缺失，改用 Yahoo 最新交易日成交張數補齊。
+    for code in all_etfs:
+        quote = twse_live_market.get(code)
+        ext_vol = external_etf_volumes.get(code, 0)
+        if ext_vol > 0:
+            if not quote:
+                twse_live_market[code] = {"v": str(ext_vol)}
+            elif (_quote_number(quote.get("v")) or 0) <= 0:
+                quote["v"] = str(ext_vol)
     # 名稱工作表缺漏時，使用證交所行情回傳的 n 欄補齊 ETF 名稱。
     for code, quote in twse_live_market.items():
         quote_name = str(quote.get("name", "")).strip()
@@ -1232,6 +1284,25 @@ def main():
         shares_flow_data = crawler.get("shares_flow", {})
         gemini_insight = snapshot.get("gemini_insight", "")
         gemini_by_etf = snapshot.get("gemini_by_etf", {})
+        etf_ttm_dividends = snapshot.get("etf_ttm_dividends", {})
+        # 若既有快照尚未包含近一年配息或部分成交量，使用快取補齊（8 小時快取）。
+        if not etf_ttm_dividends and json_data and json_data != "[]":
+            try:
+                parsed_rows = json.loads(json_data)
+                etf_codes_missing = tuple(sorted({str(r.get("etf", "")).strip() for r in parsed_rows if r.get("etf")}))
+                if etf_codes_missing:
+                    bundle = fetch_etf_price_history_cached(etf_codes_missing)
+                    etf_ttm_dividends = bundle.get("dividends", {})
+                    ext_vols = bundle.get("volumes", {})
+                    for code, vol_lots in ext_vols.items():
+                        if vol_lots > 0:
+                            q = twse_live_market.get(code)
+                            if not q:
+                                twse_live_market[code] = {"v": str(vol_lots)}
+                            elif (_quote_number(q.get("v")) or 0) <= 0:
+                                q["v"] = str(vol_lots)
+            except Exception as exc:
+                print(f"補齊配息與成交量快取略過：{exc}")
     else:
         # 沒有快照時仍先顯示介面，不因 Sheets 暫時失敗而卡住。
         snapshot_updated_at = ""
@@ -1246,6 +1317,7 @@ def main():
         shares_flow_data = {}
         gemini_insight = "目前沒有可用的資料快照，請先執行 refresh_app_snapshot.py。"
         gemini_by_etf = {}
+        etf_ttm_dividends = {}
         print(snapshot_error)
     twse_json = json.dumps(twse_live_market, ensure_ascii=False)
     ticker_json = json.dumps(ticker_map, ensure_ascii=False)
@@ -1258,6 +1330,7 @@ def main():
     shares_flow_json = json.dumps(shares_flow_data, ensure_ascii=False)
     gemini_insight_json = json.dumps(gemini_insight, ensure_ascii=False)
     gemini_by_etf_json = json.dumps(gemini_by_etf, ensure_ascii=False)
+    etf_ttm_div_json = json.dumps(etf_ttm_dividends, ensure_ascii=False)
     snapshot_updated_json = json.dumps(snapshot_updated_at, ensure_ascii=False)
 
     html_template = """
@@ -1691,6 +1764,7 @@ def main():
           <a class="navbar-brand" href="#"><i class="bi bi-cpu-fill me-2"></i>ETF 籌碼大數據監控面板</a>
           <div class="d-flex align-items-center gap-2 ms-auto">
             <button class="btn navbar-tool-btn" id="btn-glossary" data-bs-toggle="modal" data-bs-target="#glossaryModal"><i class="bi bi-book me-1"></i>資料口徑與字典</button>
+            <button class="btn navbar-tool-btn" id="tab-g" onclick="switchTab('content-g', 'tab-g')"><i class="bi bi-shield-bar-chart-fill me-1"></i>風險集中度</button>
             <button class="btn navbar-tool-btn" id="tab-i" onclick="switchTab('content-i', 'tab-i')"><i class="bi bi-clipboard2-check me-1"></i>資料品質</button>
           </div>
         </div>
@@ -1714,7 +1788,7 @@ def main():
                 <tbody>
                   <tr><td class="fw-bold">含息總報酬與年化報酬</td><td><code>(最新價 ÷ 基準日還原收盤價 adjclose - 1) × 100%</code>；240日年化採 <code>(1 + r)^(252/天數) - 1</code>。</td><td>當日報酬取證交所 MIS；5/20/60/240日及 YTD 取 Yahoo Finance <code>adjclose</code>（含除權息還原）。</td></tr>
                   <tr><td class="fw-bold">近一年配息殖利率（全站單一口徑）</td><td><code>近一年累積每股現金股利 ÷ 最新市價 × 100%</code></td><td>採 TWSE 配息統計；未配息或無紀錄者顯示「無資料」，不使用成分股殖利率替代。</td></tr>
-                  <tr><td class="fw-bold">即時淨值與折溢價率</td><td><code>(市價 - 淨值) ÷ 淨值 × 100%</code></td><td>明確標示來源：<code>[官方/iNAV]</code> 為證交所 MIS 即時預估淨值；<code>[持股估算]</code> 為 <code>Σ(權重×股價)÷100</code>；<code>[市價代理]</code> 僅供參考。</td></tr>
+                  <tr><td class="fw-bold">即時淨值與折溢價率</td><td><code>(市價 - 淨值) ÷ 淨值 × 100%</code></td><td>明確標示來源：<code>[官方/iNAV]</code> 為證交所 MIS 即時預估淨值；<code>[持股估算]</code> 為 <code>(Σ(持有股數×成分股價) ÷ 涵蓋權重%) ÷ 流通在外單位數</code>；<code>[市價代理]</code> 僅供參考。</td></tr>
                   <tr><td class="fw-bold">主動換股率（排除價格漂移）</td><td><code>Σ |固定期初價之新權重 − 期初權重| ÷ 2</code></td><td>以期初價格重估期末持股，消除股價漲跌造成的被動權重漂移；惟現有快照尚未扣除每日申贖股數影響。</td></tr>
                   <tr><td class="fw-bold">稅後與二代健保試算</td><td>單次配息總額 ≥ NT$20,000 扣 2.11% 補充保費；所得稅可選 8.5% 合併抵減（上限8萬）或 28% 分離課稅。</td><td><b>僅供估算</b>；尚未區分收益平準金（免稅）與股利所得比例，實際以投信發放通知為準。</td></tr>
                 </tbody>
@@ -1739,8 +1813,8 @@ def main():
         <div class="nav-group-bar mb-2" id="navGroupBar" role="navigation" aria-label="功能群組">
           <button class="nav-group-btn active" data-group="overview" onclick="selectNavGroup('overview')"><i class="bi bi-compass me-1"></i>總覽與選股</button>
           <button class="nav-group-btn" data-group="single" onclick="selectNavGroup('single')"><i class="bi bi-pie-chart me-1"></i>單檔與個股</button>
-          <button class="nav-group-btn" data-group="market" onclick="selectNavGroup('market')"><i class="bi bi-bar-chart-line me-1"></i>市場排行與風險</button>
-          <button class="nav-group-btn" data-group="trading" onclick="selectNavGroup('trading')"><i class="bi bi-bank me-1"></i>法人、交易與行情</button>
+          <button class="nav-group-btn" data-group="market" onclick="selectNavGroup('market')"><i class="bi bi-bar-chart-line me-1"></i>市場排行</button>
+          <button class="nav-group-btn" data-group="trading" onclick="selectNavGroup('trading')"><i class="bi bi-bank me-1"></i>折溢價、配息與法人流向</button>
         </div>
 
         <ul class="nav nav-tabs mb-4" id="mainTabs" role="tablist">
@@ -1771,23 +1845,20 @@ def main():
           <li class="nav-item" data-group="market">
             <button class="nav-link" id="tab-k" onclick="switchTab('content-k', 'tab-k')"><i class="bi bi-trophy-fill text-warning me-2"></i>含息報酬與殖利率排名</button>
           </li>
-          <li class="nav-item" data-group="market">
-            <button class="nav-link" id="tab-g" onclick="switchTab('content-g', 'tab-g')"><i class="bi bi-shield-bar-chart-fill text-info me-2"></i>風險集中度</button>
+          <li class="nav-item" data-group="trading">
+            <button class="nav-link" id="tab-discount" onclick="switchTab('content-discount', 'tab-discount')"><i class="bi bi-speedometer2 text-danger me-2"></i>ETF 折溢價監控</button>
           </li>
           <li class="nav-item" data-group="trading">
-            <button class="nav-link" id="tab-discount" onclick="switchTab('content-discount', 'tab-discount')"><i class="bi bi-speedometer2 text-danger me-2"></i>即時折溢價</button>
+            <button class="nav-link" id="tab-dividend" onclick="switchTab('content-dividend', 'tab-dividend')"><i class="bi bi-calendar-event text-warning me-2"></i>除權息與配息行事曆</button>
           </li>
           <li class="nav-item" data-group="trading">
-            <button class="nav-link" id="tab-dividend" onclick="switchTab('content-dividend', 'tab-dividend')"><i class="bi bi-calendar-event text-warning me-2"></i>配息行事曆</button>
+            <button class="nav-link" id="tab-institutional" onclick="switchTab('content-institutional', 'tab-institutional')"><i class="bi bi-bank text-info me-2"></i>三大法人買賣超日報</button>
           </li>
           <li class="nav-item" data-group="trading">
-            <button class="nav-link" id="tab-institutional" onclick="switchTab('content-institutional', 'tab-institutional')"><i class="bi bi-bank text-info me-2"></i>三大法人買賣超</button>
+            <button class="nav-link" id="tab-industry" onclick="switchTab('content-industry', 'tab-industry')"><i class="bi bi-bar-chart-steps text-warning me-2"></i>個股產業法人買賣超</button>
           </li>
           <li class="nav-item" data-group="trading">
-            <button class="nav-link" id="tab-industry" onclick="switchTab('content-industry', 'tab-industry')"><i class="bi bi-bar-chart-steps text-warning me-2"></i>產業法人買賣超</button>
-          </li>
-          <li class="nav-item" data-group="trading">
-            <button class="nav-link" id="tab-flow" onclick="switchTab('content-flow', 'tab-flow')"><i class="bi bi-cash-stack text-success me-2"></i>資金流向與規模</button>
+            <button class="nav-link" id="tab-flow" onclick="switchTab('content-flow', 'tab-flow')"><i class="bi bi-cash-stack text-success me-2"></i>ETF 規模與申贖流向</button>
           </li>
         </ul>
 
@@ -1853,7 +1924,7 @@ def main():
                   <tbody id="homeTableBody"></tbody>
                 </table>
               </div>
-              <div class="small text-muted px-3 pb-3">* 淨值來源明確區分：<span class="nav-source-badge nav-src-official">官方/iNAV</span> 證交所 MIS 即時估計淨值；<span class="nav-source-badge nav-src-est">持股估算</span> <code>NAV_est＝Σ(持股權重×成分股價格)÷100</code>；<span class="nav-source-badge nav-src-proxy">市價代理</span> 僅以市價暫代，不等同基金公司公告淨值。</div>
+              <div class="small text-muted px-3 pb-3">* 淨值來源明確區分：<span class="nav-source-badge nav-src-official">官方/iNAV</span> 證交所 MIS 即時估計淨值；<span class="nav-source-badge nav-src-est">持股估算</span> <code>NAV_est＝(Σ(持有股數×成分股價)÷涵蓋權重%)÷流通在外單位數</code>；<span class="nav-source-badge nav-src-proxy">市價代理</span> 僅以市價暫代，不等同基金公司公告淨值。</div>
             </div>
           </div>
           <!-- 主動型經理人共識雷達 Tab -->
@@ -3241,6 +3312,7 @@ def main():
         const priceHistoryData = __PRICE_HISTORY_PLACEHOLDER__;
         const geminiInsight = __GEMINI_PLACEHOLDER__;
         const geminiByEtf = __GEMINI_BY_ETF_PLACEHOLDER__;
+        const etfTtmDivData = __ETF_TTM_DIV_PLACEHOLDER__;
         const discountPremiumRaw = __DISCOUNT_PLACEHOLDER__;
         const dividendCalendarRaw = __DIVIDEND_PLACEHOLDER__;
         const institutionalRaw = __INSTITUTIONAL_PLACEHOLDER__;
@@ -3393,24 +3465,45 @@ def main():
                 };
             }
 
-            // 證交所未回傳估計淨值時，使用：NAV_est = Σ(持股權重_i × 成分股價格_i) / 100。
-            // 這是可追蹤的持股加權估算，不是基金公司公告 NAV。
-            const snapshot = latestEtfSnapshot(etfCode).rows;
-            const valid = snapshot.filter(row => isNormalStock(row.stock, row.name) && toNumber(row.price) > 0 && toNumber(row.weight) > 0);
-            const weightTotal = valid.reduce((sum, row) => sum + toNumber(row.weight), 0);
-            if (weightTotal > 0) {
-                const weightedPrice = valid.reduce((sum, row) => sum + toNumber(row.price) * toNumber(row.weight), 0) / 100;
-                if (weightedPrice > 0) {
-                    return {
-                        value: weightedPrice,
-                        source: `持股加權估算｜涵蓋權重 ${weightTotal.toFixed(2)}%`,
-                        badgeText: '持股估算',
-                        badgeClass: 'nav-src-est'
-                    };
+            // 證交所未回傳估計淨值時，以持股總市值除以流通在外單位數估算：
+            // NAV_est = (Σ(持有股數_i × 成分股價格_i) ÷ (涵蓋權重% / 100)) ÷ 流通在外單位數
+            const flow = sharesFlowMap[etfCode];
+            const outstandingUnits = flow
+                ? (toNumber(flow.total_units) || toNumber(flow.units) || (toNumber(flow.total_lots) * 1000))
+                : 0;
+            if (outstandingUnits > 0) {
+                const snapshot = latestEtfSnapshot(etfCode).rows;
+                let portfolioValue = 0;
+                let coveredWeight = 0;
+                snapshot.forEach(row => {
+                    if (!isNormalStock(row.stock, row.name)) return;
+                    const vol = toNumber(row.volume);
+                    const w = toNumber(row.weight);
+                    let px = toNumber(row.price);
+                    if (px <= 0 && priceHistoryData[row.stock]) {
+                        const histDates = Object.keys(priceHistoryData[row.stock]).sort();
+                        if (histDates.length) px = toNumber(priceHistoryData[row.stock][histDates[histDates.length - 1]]);
+                    }
+                    if (vol > 0 && px > 0 && w > 0) {
+                        portfolioValue += vol * px;
+                        coveredWeight += w;
+                    }
+                });
+                if (portfolioValue > 0 && coveredWeight > 0) {
+                    const scaledAum = portfolioValue / (coveredWeight / 100);
+                    const navEst = scaledAum / outstandingUnits;
+                    if (navEst > 0) {
+                        return {
+                            value: navEst,
+                            source: `持股估算 ÷ 流通在外單位 (${outstandingUnits.toLocaleString()} 單位)｜涵蓋權重 ${coveredWeight.toFixed(2)}%`,
+                            badgeText: '持股估算',
+                            badgeClass: 'nav-src-est'
+                        };
+                    }
                 }
             }
             return quote.price > 0
-                ? { value: quote.price, source: '無淨值資料，以市價暫代', badgeText: '市價代理', badgeClass: 'nav-src-proxy' }
+                ? { value: quote.price, source: '無淨值或流通單位資料，以市價暫代', badgeText: '市價代理', badgeClass: 'nav-src-proxy' }
                 : { value: 0, source: '無資料', badgeText: '無資料', badgeClass: 'nav-src-proxy' };
         }
 
@@ -3425,7 +3518,7 @@ def main():
         const TAB_TO_GROUP = {
             'tab-home': 'overview', 'tab-l': 'overview', 'tab-f': 'overview',
             'tab-a': 'single', 'tab-b': 'single', 'tab-e': 'single',
-            'tab-c': 'market', 'tab-d': 'market', 'tab-k': 'market', 'tab-g': 'market',
+            'tab-c': 'market', 'tab-d': 'market', 'tab-k': 'market',
             'tab-discount': 'trading', 'tab-dividend': 'trading', 'tab-institutional': 'trading', 'tab-industry': 'trading', 'tab-flow': 'trading'
         };
 
@@ -3653,15 +3746,23 @@ def main():
             periods.YTD = ytdResult;
 
             // 全站統一殖利率口徑（選項 A）：ETF 近一年實際配息殖利率 = 近一年累積現金股利 ÷ 最新市價 × 100%
-            const etfTtmDiv = (dividendCalendarRaw && dividendCalendarRaw.etf_dividends)
-                ? dividendCalendarRaw.etf_dividends[etfCode]
+            // 優先採用 Yahoo Finance 近 365 日除息紀錄，其次才用爬蟲統計表，避免部分季配/月配漏計。
+            const yahooDiv = etfTtmDivData ? etfTtmDivData[etfCode] : null;
+            const crawlerDiv = (dividendCalendarRaw && dividendCalendarRaw.etf_dividends)
+                ? (dividendCalendarRaw.etf_dividends[etfCode] || dividendCalendarRaw.etf_dividends[String(etfCode).replace(/^0+/, '')])
                 : null;
+            const ttmCash = (yahooDiv && toNumber(yahooDiv.ttm_cash_dividend) > 0)
+                ? toNumber(yahooDiv.ttm_cash_dividend)
+                : (crawlerDiv ? toNumber(crawlerDiv.ttm_cash_dividend) : 0);
+            const ttmCount = (yahooDiv && toNumber(yahooDiv.ttm_cash_dividend) > 0)
+                ? toNumber(yahooDiv.dividend_count)
+                : (crawlerDiv ? toNumber(crawlerDiv.dividend_count) : 0);
             let etfYield = null;
-            if (etfTtmDiv && toNumber(etfTtmDiv.ttm_cash_dividend) > 0) {
+            if (ttmCash > 0) {
                 if (currentPrice > 0) {
-                    etfYield = (toNumber(etfTtmDiv.ttm_cash_dividend) / currentPrice) * 100;
-                } else if (toNumber(etfTtmDiv.dividend_yield) > 0) {
-                    etfYield = toNumber(etfTtmDiv.dividend_yield);
+                    etfYield = (ttmCash / currentPrice) * 100;
+                } else if (crawlerDiv && toNumber(crawlerDiv.dividend_yield) > 0) {
+                    etfYield = toNumber(crawlerDiv.dividend_yield);
                 }
             }
 
@@ -3669,7 +3770,9 @@ def main():
                 periods,
                 annualizedReturn,
                 etfYield,
-                ttmDividend: etfTtmDiv ? toNumber(etfTtmDiv.ttm_cash_dividend) : 0,
+                ttmDividend: ttmCash,
+                ttmDividendCount: ttmCount,
+                currentPriceForYield: currentPrice,
                 returnSource: sources.length ? [...new Set(sources)].join('、') : '無價格資料',
                 latestDate: latestEtfSnapshot(etfCode).latestDate || '無資料'
             };
@@ -3748,7 +3851,7 @@ def main():
                 if (meetsYield && minYield > 0) reasons.push('配息殖利率達門檻');
                 if (meetsConcentration && maxConcentration < 100) reasons.push('前十大較分散');
                 if (return20 !== null && return20 >= 0) reasons.push('20日含息報酬為正');
-                return { code, category: getEtfCategory(code), yield: etfYield, top10, return20, score, reason: reasons.join('、') || '可回到單檔頁查看持股與風險' };
+                return { code, category: getEtfCategory(code), yield: etfYield, ttmDividend: performance.ttmDividend, priceForYield: performance.currentPriceForYield, top10, return20, score, reason: reasons.join('、') || '可回到單檔頁查看持股與風險' };
             }).filter(item => (minYield === 0 || (item.yield !== null && item.yield >= minYield)) && item.top10 <= maxConcentration)
               .sort((a, b) => b.score - a.score || (b.yield ?? -1) - (a.yield ?? -1) || b.top10 - a.top10);
             const validYieldItems = candidates.filter(item => item.yield !== null);
@@ -3760,7 +3863,8 @@ def main():
                 ['篩選原則', '配息殖利率／分散／趨勢', '', 'text-info']
             ].map(item => `<div class="col-6 col-xl-3"><div class="meta-card"><div class="meta-label">${item[0]}</div><div class="meta-value ${item[3]}">${item[1]} ${item[2]}</div></div></div>`).join('');
             document.getElementById('beginnerFinderBody').innerHTML = candidates.map(item => {
-                const yieldText = item.yield !== null ? `${item.yield.toFixed(2)}%` : '<span class="text-muted fw-normal">無資料</span>';
+                const yieldTitle = item.yield !== null ? `近一年累積配息 $${item.ttmDividend.toFixed(2)} ÷ 市價 $${item.priceForYield.toFixed(2)}` : '近一年無現金配息紀錄';
+                const yieldText = item.yield !== null ? `<span title="${yieldTitle}">${item.yield.toFixed(2)}%</span>` : '<span class="text-muted fw-normal">無資料</span>';
                 const returnText = item.return20 === null ? '<span class="text-muted fw-normal">無資料</span>' : `${item.return20 >= 0 ? '+' : ''}${item.return20.toFixed(2)}%`;
                 const returnClass = item.return20 > 0 ? 'text-danger' : (item.return20 < 0 ? 'text-success' : 'text-secondary');
                 return `<tr><td class="font-monospace fw-bold">${item.code} <span class="text-muted small">${getEtfName(item.code)}</span></td><td>${categoryBadgeHtml(item.category)}</td><td class="text-end"><span class="badge bg-primary">${item.score} / 3</span></td><td class="text-end text-success fw-bold">${yieldText}</td><td class="text-end">${item.top10.toFixed(2)}%</td><td class="text-end fw-bold ${returnClass}">${returnText}</td><td class="small text-muted">${item.reason}</td></tr>`;
@@ -4482,7 +4586,7 @@ def main():
                 navSourceEl.innerHTML = `<span class="nav-source-badge ${estimatedNav.badgeClass}" title="${estimatedNav.source}">${estimatedNav.badgeText}</span>`;
             }
             document.getElementById('metaChange').innerText = changePct !== null ? (toNumber(changePct) > 0 ? `+${changePct}%` : `${changePct}%`) : "無資料";
-            document.getElementById('metaVolume').innerText = quote.volume > 0 ? quote.volume.toLocaleString() : "無資料";
+            document.getElementById('metaVolume').innerText = quote.volume > 0 ? `${quote.volume.toLocaleString()} 張` : "無資料";
 
             // 更新單檔市場綜合卡片 (折溢價、規模、資金流向、三大法人、配息預告)
             const metaDiscEl = document.getElementById('metaEtfDiscount');
@@ -4544,21 +4648,18 @@ def main():
             }
 
             const divEvent = dividendMap[etfCode];
-            const etfTtmDiv = (dividendCalendarRaw && dividendCalendarRaw.etf_dividends)
-                ? dividendCalendarRaw.etf_dividends[etfCode]
-                : null;
+            const perfYieldInfo = getEtfReturnAndYield(etfCode);
+            const ttmCashForAlert = perfYieldInfo.ttmDividend || 0;
+            const ttmCountForAlert = perfYieldInfo.ttmDividendCount || 0;
             const divAlertEl = document.getElementById('etfDividendAlert');
             if (divAlertEl) {
                 const parts = [];
-                if (etfTtmDiv && toNumber(etfTtmDiv.ttm_cash_dividend) > 0) {
-                    const ttmCash = toNumber(etfTtmDiv.ttm_cash_dividend);
-                    const unifiedYield = quote.price > 0
-                        ? (ttmCash / quote.price) * 100
-                        : toNumber(etfTtmDiv.dividend_yield);
+                if (ttmCashForAlert > 0) {
+                    const unifiedYield = perfYieldInfo.etfYield || 0;
                     const yStr = unifiedYield > 0
                         ? `｜近一年配息殖利率 <b>${unifiedYield.toFixed(2)}%</b> <span class="text-muted">(公式：近一年累積現金股利 ÷ 最新市價)</span>`
                         : '';
-                    parts.push(`<div class="alert alert-info py-2 px-3 small mb-1"><i class="bi bi-cash-coin me-2"></i><b>近一年配息統計：</b>累積現金股利 <b>$${ttmCash.toFixed(4).replace(/\\.?0+$/, '')}</b> 元（配息 ${etfTtmDiv.dividend_count || 0} 次）${yStr}</div>`);
+                    parts.push(`<div class="alert alert-info py-2 px-3 small mb-1"><i class="bi bi-cash-coin me-2"></i><b>近一年配息統計：</b>累積現金股利 <b>$${ttmCashForAlert.toFixed(4).replace(/\\.?0+$/, '')}</b> 元（配息 ${ttmCountForAlert} 次）${yStr}</div>`);
                 }
                 if (divEvent) {
                     parts.push(`<div class="alert alert-warning py-2 px-3 small mb-0"><i class="bi bi-calendar-check-fill me-2"></i><b>除息預告：</b>除息日 <b>${divEvent.ex_date}</b>，每股配息 <b>$${divEvent.cash_dividend_str}</b> 元（最後買進日：<b>${divEvent.last_buy_date}</b>，參考價 $${divEvent.ref_price || '無資料'}）</div>`);
@@ -4576,7 +4677,7 @@ def main():
             if (calcDivInput) {
                 const suggestedDiv = divEvent && toNumber(divEvent.cash_dividend) > 0
                     ? toNumber(divEvent.cash_dividend)
-                    : (etfTtmDiv && toNumber(etfTtmDiv.ttm_cash_dividend) > 0 ? toNumber(etfTtmDiv.ttm_cash_dividend) : 0);
+                    : (ttmCashForAlert > 0 ? ttmCashForAlert : 0);
                 if (suggestedDiv > 0) calcDivInput.value = suggestedDiv;
                 calculateDividendTax();
             }
@@ -6622,6 +6723,7 @@ def main():
                                  .replace("__PRICE_HISTORY_PLACEHOLDER__", price_history_json)\
                                  .replace("__GEMINI_PLACEHOLDER__", gemini_insight_json)\
                                  .replace("__GEMINI_BY_ETF_PLACEHOLDER__", gemini_by_etf_json)\
+                                 .replace("__ETF_TTM_DIV_PLACEHOLDER__", etf_ttm_div_json)\
                                  .replace("__APP_UPDATED_AT_PLACEHOLDER__", snapshot_updated_json)\
                                  .replace("__DISCOUNT_PLACEHOLDER__", discount_json)\
                                  .replace("__DIVIDEND_PLACEHOLDER__", dividend_json)\
